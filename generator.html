@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LINK-Match · Synthetic Record Generator</title>
+<style>
+  :root{--ink:#1d2433;--muted:#5b6475;--line:#dfe3ea;--bg:#f6f7f9;--brand:#0f6e5a;--brand2:#e7f3ef;--warn:#8a5a00;--warnbg:#fff6e0}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg);line-height:1.45}
+  header{background:var(--brand);color:#fff;padding:18px 20px}
+  header h1{margin:0;font-size:1.25rem}
+  header p{margin:4px 0 0;opacity:.85;font-size:.9rem}
+  main{max-width:1100px;margin:0 auto;padding:18px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+  .notice{background:var(--warnbg);color:var(--warn);border-color:#f0dca8;font-size:.9rem}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+  label{display:block;font-size:.85rem;color:var(--muted);margin-bottom:4px}
+  input,select{width:100%;padding:9px;border:1px solid var(--line);border-radius:8px;font-size:1rem}
+  .btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+  button{padding:10px 16px;border-radius:8px;border:1px solid var(--brand);background:var(--brand);color:#fff;font-size:.95rem;cursor:pointer}
+  button.sec{background:#fff;color:var(--brand)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  h2{font-size:1.05rem;margin:0 0 10px}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+  .stat{background:var(--brand2);border-radius:8px;padding:10px}
+  .stat b{display:block;font-size:1.35rem}
+  .stat span{font-size:.8rem;color:var(--muted)}
+  table{border-collapse:collapse;width:100%;font-size:.8rem}
+  th,td{border-bottom:1px solid var(--line);padding:6px;text-align:left;white-space:nowrap}
+  th{background:#fafbfc;position:sticky;top:0}
+  .scroll{overflow:auto;max-height:420px}
+  .small{font-size:.82rem;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>LINK-Match · Synthetic Patient Record Generator</h1>
+  <p>LINK-Care Osun · Step 1: practice data for building and testing the record matcher</p>
+</header>
+<main>
+  <div class="card notice">
+    <strong>Synthetic data only.</strong> No real patient is in this file. Every name, NIN, phone number, address and folder number is randomly generated.
+    Facility codes (TH1, GH1, PHC1 …) are placeholders, not real facilities.
+  </div>
+
+  <div class="card">
+    <h2>Settings</h2>
+    <div class="grid">
+      <div><label for="n">Number of people</label><input id="n" type="number" min="50" max="20000" value="1500"></div>
+      <div><label for="seed">Seed (same seed = same data)</label><input id="seed" type="number" value="2026"></div>
+      <div><label for="err">Data-entry error level</label>
+        <select id="err"><option value="0.5">Low</option><option value="1" selected>Medium</option><option value="1.6">High</option></select></div>
+    </div>
+    <div class="btns">
+      <button id="gen">Generate</button>
+      <button id="dlRec" class="sec" disabled>Download records CSV</button>
+      <button id="dlKey" class="sec" disabled>Download answer key CSV</button>
+    </div>
+    <p class="small">The <b>records</b> file is what the matcher sees: one row per folder, as it would sit in each facility's patient index.
+      The <b>answer key</b> says which person each record truly belongs to, plus subgroup details for the bias analysis. Keep the two files apart.</p>
+  </div>
+
+  <div class="card" id="sumCard" hidden>
+    <h2>Summary</h2>
+    <div class="stats" id="stats"></div>
+  </div>
+
+  <div class="card" id="prevCard" hidden>
+    <h2>Preview: one person's records across facilities</h2>
+    <p class="small" id="prevNote"></p>
+    <div class="scroll"><table id="prev"></table></div>
+  </div>
+</main>
+
+<script>
+/* ---------- random helpers (seeded, so results can be reproduced) ---------- */
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+let R=Math.random;
+const chance=p=>R()<p;
+const int=(a,b)=>a+Math.floor(R()*(b-a+1));
+const pick=a=>a[Math.floor(R()*a.length)];
+function pickW(pairs){let s=0;for(const[,w]of pairs)s+=w;let r=R()*s;for(const[v,w]of pairs){if((r-=w)<0)return v;}return pairs[pairs.length-1][0];}
+const digits=n=>{let s='';for(let i=0;i<n;i++)s+=int(0,9);return s;};
+const pad=(x,n)=>String(x).padStart(n,'0');
+const iso=d=>`${d.getUTCFullYear()}-${pad(d.getUTCMonth()+1,2)}-${pad(d.getUTCDate(),2)}`;
+
+/* ---------- name pools ---------- */
+const N={
+  yorM:['Oluwaseun','Adebayo','Olumide','Babatunde','Ayodele','Oluwafemi','Adewale','Olusegun','Kehinde','Taiwo','Akinwale','Oluwatobi','Oluwagbenga','Abiodun','Ademola','Adeyemi','Oladipupo','Oluwadamilare','Oyewole','Ayomide','Olalekan','Adeniyi','Oladele','Akintunde','Olaitan','Babajide','Oluwole','Kayode','Adekunle','Ayotunde'],
+  yorF:['Folasade','Oluwakemi','Adunni','Funmilayo','Yetunde','Omolara','Abosede','Bolanle','Titilayo','Oluwatoyin','Adenike','Olufunke','Mojisola','Iyabo','Omowunmi','Oluwabukola','Morenike','Ibukunoluwa','Adeola','Folake','Bisola','Oluwaseyi','Olajumoke','Oluwakemisola','Abimbola','Olabisi','Adebola','Oyindamola','Modupe','Ronke'],
+  yorU:['Ifeoluwa','Damilola','Opeyemi','Olayinka','Temitope','Oluwatosin','Ayobami','Oluwanifemi','Tolulope','Oluwadamilola'],
+  engM:['Samuel','Joseph','David','Daniel','Emmanuel','John','Peter','Michael','Rasheed','Taofeek','Sikiru','Ganiyu','Abdulrahman','Kazeem','Lukman','Moshood'],
+  engF:['Grace','Blessing','Mary','Esther','Deborah','Ruth','Elizabeth','Comfort','Kafayat','Mariam','Bashirat','Rukayat','Aminat','Rofiat','Sekinat','Monsurat'],
+  yorSur:['Adeyemi','Ogunleye','Oladipo','Afolabi','Akinola','Ojo','Adeleke','Oyewole','Babalola','Fasanya','Ogunbiyi','Olaniyan','Adebayo','Ajayi','Ogundele','Akinyemi','Oyelaran','Adewumi','Olatunji','Bakare','Lawal','Salami','Omotoso','Fadahunsi','Aderibigbe','Ilori','Odeyemi','Faleye','Ogunsola','Alabi','Oyebode','Olagunju','Akintola','Adesina','Oyedele','Adegoke','Olowookere','Fakunle','Ogunrinde','Ajibade','Oyeleke','Adeoye','Olorunfemi','Akande','Oyetunji','Famakinwa','Ibrahim','Raji','Oladimeji','Awoyemi'],
+  igM:['Chinedu','Emeka','Obinna','Ikechukwu','Chukwuemeka'],igF:['Ngozi','Chioma','Adaeze','Nkechi','Chiamaka'],igSur:['Okafor','Eze','Nwosu','Okonkwo','Obi','Nwachukwu'],
+  haM:['Musa','Abubakar','Sani','Usman'],haF:['Aisha','Fatima','Hauwa','Zainab'],haSur:['Bello','Abdullahi','Mohammed','Garba']
+};
+/* everyday short forms of long names */
+const SHORT={Oluwaseun:'Seun',Oluwafemi:'Femi',Babatunde:'Tunde',Oluwagbenga:'Gbenga',Oluwakemi:'Kemi',Oluwatoyin:'Toyin',Olufunke:'Funke',Oluwabukola:'Bukola',Ibukunoluwa:'Ibukun',Oluwatobi:'Tobi',Oluwadamilare:'Damilare',Funmilayo:'Funmi',Titilayo:'Titi',Olusegun:'Segun',Abiodun:'Biodun',Omowunmi:'Wunmi',Oluwaseyi:'Seyi',Adebayo:'Bayo',Mojisola:'Moji',Temitope:'Tope',Damilola:'Dami',Abdulrahman:'Abdul',Olajumoke:'Jumoke',Oluwakemisola:'Kemisola',Abimbola:'Bimbo',Oluwatosin:'Tosin',Tolulope:'Tolu',Oyindamola:'Damola',Akintunde:'Tunde',Babajide:'Jide',Adekunle:'Kunle',Olalekan:'Lekan',Oluwanifemi:'Nifemi',Oluwadamilola:'Damilola',Ayotunde:'Ayo',Chukwuemeka:'Emeka',Kayode:'Kayode'};
+/* tone-marked spellings sometimes used */
+const DIAC={Oluwaseun:'Olúwaṣeun',Adebayo:'Adébáyọ̀',Folasade:'Fọlásadé',Funmilayo:'Fúnmiláyọ̀',Babatunde:'Babátúndé',Ayodele:'Ayọ̀délé',Yetunde:'Yétúndé',Omolara:'Ọmọ́lára',Bolanle:'Bọ́lánlé',Adenike:'Adéníkẹ̀',Mojisola:'Mojísọlá',Morenike:'Mórénikẹ́',Ogunleye:'Ògúnlèyẹ',Ojo:'Òjó',Adeleke:'Adéléke',Ajayi:'Àjàyí',Akinola:'Akínọlá',Afolabi:'Afọlábí',Babalola:'Babálọlá',Olaniyan:'Ọláníyàn',Adewumi:'Adéwùmí',Oyewole:'Oyèwọ̀lé',Ademola:'Adémọ́lá',Kehinde:'Kẹ́hìndé',Opeyemi:'Ọpẹ́yẹmí',Temitope:'Tèmítọ́pẹ́'};
+
+/* ---------- places and facilities (placeholders) ---------- */
+const PLACES={
+  ife:{urban:['Ile-Ife','Modakeke'],rural:['Olode','Ipetumodu','Edunabon','Yakoyo'],streets:['Ondo Road','Ibadan Road','Lagere Street','Mayfair Road','Oke-Ogbo Street','Iremo Road','Moore Street','Enuwa Street','Fajuyi Road','Sabo Road','Itamerin Street','Oduduwa Road']},
+  ilesa:{urban:['Ilesa'],rural:['Ibokun','Ijebu-Jesa','Esa-Oke','Iperindo'],streets:['Oke-Ooye Road','Isokun Street','Ereja Road','Imo Street','Iloro Road','Oke-Iro Street','Ijofi Road','Omofe Street']}
+};
+const FAC={
+  TH1:{level:'Tertiary',fmt:()=>`TH1/${int(18,26)}/${digits(6)}`},
+  GH1:{level:'Secondary',fmt:()=>`GH1-${digits(5)}`},
+  GH2:{level:'Secondary',fmt:()=>`GH2/${digits(4)}/${int(20,26)}`},
+  PHC1:{level:'Primary',fmt:()=>`P1-${digits(4)}`},PHC2:{level:'Primary',fmt:()=>`P2-${digits(4)}`},
+  PHC3:{level:'Primary',fmt:()=>`P3/${digits(4)}`},PHC4:{level:'Primary',fmt:()=>`P4/${digits(4)}`},
+  PHC5:{level:'Primary',fmt:()=>`P5-${digits(4)}`},PHC6:{level:'Primary',fmt:()=>`P6-${digits(4)}`}
+};
+const CLUSTER={ife:{phc:['PHC1','PHC2','PHC3','PHC4'],gh:'GH1'},ilesa:{phc:['PHC5','PHC6'],gh:'GH2'}};
+const NIN_CAPTURE={Tertiary:0.55,Secondary:0.35,Primary:0.20}; /* share of NIN holders whose NIN is written in the record */
+const REF_DATE=Date.UTC(2026,5,30);
+
+/* ---------- people (the "truth") ---------- */
+function ageGroup(a){return a<15?'0-14':a<25?'15-24':a<50?'25-49':a<65?'50-64':'65+';}
+function makePerson(i){
+  const tracer=pickW([['maternal',0.35],['hypertension/diabetes',0.35],['general',0.30]]);
+  const sex=tracer==='maternal'?'F':(chance(0.5)?'F':'M');
+  let age;
+  if(tracer==='maternal')age=pickW([[int(15,19),0.12],[int(20,34),0.7],[int(35,49),0.18]]);
+  else if(tracer==='hypertension/diabetes')age=int(35,85);
+  else age=chance(0.3)?int(0,14):int(15,80);
+  const dob=new Date(REF_DATE-(age*365.25+int(0,364))*864e5);
+  const ethnic=pickW([['yor',0.88],['ig',0.07],['ha',0.05]]);
+  const cluster=chance(0.65)?'ife':'ilesa';
+  const residence=chance(0.4)?'Rural':'Urban';
+  const P=PLACES[cluster];
+  const town=residence==='Urban'?pick(P.urban):pick(P.rural);
+  let marital='Single';
+  if(age>=18){
+    if(tracer==='maternal')marital=chance(0.85)?'Married':'Single';
+    else marital=pickW([['Married',0.65],['Single',age<35?0.25:0.08],['Widowed',age>=55?0.2:0.03],['Divorced/Separated',0.05]]);
+  }
+  const fem=sex==='F';
+  let first,middle,birthSur;
+  if(ethnic==='yor'){
+    const own=fem?N.yorF.concat(N.yorU):N.yorM.concat(N.yorU);
+    first=chance(0.25)?pick(fem?N.engF:N.engM):pick(own);
+    do{middle=pick(own);}while(middle===first);
+    birthSur=pick(N.yorSur);
+  }else if(ethnic==='ig'){first=pick(fem?N.igF:N.igM);middle=pick(fem?N.engF:N.engM);birthSur=pick(N.igSur);}
+  else{first=pick(fem?N.haF:N.haM);middle=pick(fem?N.haF:N.haM);birthSur=pick(N.haSur);if(middle===first)middle='';}
+  let marriedSur=null;
+  if(fem&&marital!=='Single'){do{marriedSur=pick(N.yorSur.concat(ethnic==='ig'?N.igSur:[]));}while(marriedSur===birthSur);}
+  let pNin=age<16?0.25:age>=60?0.6:residence==='Rural'?0.65:0.85;
+  if(fem&&residence==='Rural')pNin-=0.05;
+  const ninOwner=chance(pNin);
+  const phones=[];
+  if(chance(age<16?0.8:age>=70?0.7:0.92)){phones.push(pick(['080','081','070','090','091','080','081'])+digits(8));if(chance(0.3))phones.push(pick(['080','081','070','090'])+digits(8));}
+  return{person_id:'P'+pad(i+1,5),sex,age,age_group:ageGroup(age),dob,first,middle,birthSur,marriedSur,marital,residence,cluster,town,
+    street:pick(P.streets),house:int(1,120),tracer,ninOwner,nin:ninOwner?'00'+digits(9):'',phones};
+}
+
+/* ---------- typing and recording errors ---------- */
+let E=1;
+function typo(s){
+  if(!s||s.length<4)return s;
+  const i=int(1,s.length-2);const op=pick(['drop','double','swap','vowel','sh']);
+  if(op==='drop')return s.slice(0,i)+s.slice(i+1);
+  if(op==='double')return s.slice(0,i)+s[i]+s.slice(i);
+  if(op==='swap')return s.slice(0,i)+s[i+1]+s[i]+s.slice(i+2);
+  if(op==='vowel'){const m={e:'i',i:'e',o:'u',u:'o',a:'e'};const idx=[...s].map((c,k)=>m[c]?k:-1).filter(k=>k>0);if(!idx.length)return s;const k=pick(idx);return s.slice(0,k)+m[s[k]]+s.slice(k+1);}
+  if(/sh/.test(s))return s.replace('sh','s');
+  if(/s/.test(s.slice(1)))return s[0]+s.slice(1).replace('s','sh');
+  return s.slice(0,i)+s.slice(i+1);
+}
+function oluSwap(s){
+  if(/^Oluwa/.test(s)&&s.length>7)return 'Olu'+s.slice(5);
+  if(/^Olu[^w]/.test(s))return 'Oluwa'+s.slice(3);
+  return s;
+}
+function varyGiven(s){
+  if(!s)return s;
+  if(SHORT[s]&&chance(0.12*E))return SHORT[s];
+  if(chance(0.10*E))s=oluSwap(s);
+  if(DIAC[s]&&chance(0.06))return DIAC[s];
+  if(chance(0.07*E))s=typo(s);
+  return s;
+}
+function varySur(s){
+  if(DIAC[s]&&chance(0.05))return DIAC[s];
+  if(chance(0.06*E))s=typo(s);
+  return s;
+}
+function recordDob(p,level){
+  const est=chance((p.age>=50?0.40:0.12)+(level==='Primary'?0.10:0));
+  if(est)return{dob:`${p.dob.getUTCFullYear()+(chance(0.35)?pick([-2,-1,1,2]):0)}-01-01`,est:'Y'};
+  if(chance(0.03*E))return{dob:'',est:''};
+  let y=p.dob.getUTCFullYear(),m=p.dob.getUTCMonth()+1,d=p.dob.getUTCDate();
+  if(d<=12&&d!==m&&chance(0.04*E))[m,d]=[d,m];
+  if(chance(0.03*E))y+=pick([-1,1]);
+  return{dob:`${y}-${pad(m,2)}-${pad(d,2)}`,est:'N'};
+}
+function recordAddress(p){
+  const town=p.town==='Ile-Ife'?pick(['Ile-Ife','Ile-Ife','Ile Ife','Ife']):p.town;
+  let st=p.street;
+  if(chance(0.3))st=st.replace('Road','Rd').replace('Street','St');
+  if(chance(0.25*E))return town;
+  if(chance(0.2))return `${st}, ${town}`;
+  return `No ${p.house + (chance(0.04*E)?1:0)}, ${st}, ${town}`;
+}
+function makeRecord(p,fac,date,service){
+  const level=FAC[fac].level;
+  let sur=p.birthSur;
+  if(p.marriedSur)sur=chance(p.tracer==='maternal'?0.7:0.9)?p.marriedSur:p.birthSur;
+  let first=varyGiven(p.first),middle=chance(0.3*E)?'':varyGiven(p.middle);
+  sur=varySur(sur);
+  if(middle&&chance(0.08*E))[first,middle]=[middle,first];
+  if(chance(0.04*E))[first,sur]=[sur,first];
+  const upper=chance(0.5);
+  const cs=s=>upper?s.toUpperCase():s;
+  const dob=recordDob(p,level);
+  let phone='';
+  if(p.phones.length&&chance(0.85)){phone=chance(0.85)?p.phones[0]:pick(p.phones);if(chance(0.03*E))phone=typo(phone);}
+  let nin='';
+  if(p.ninOwner&&chance(NIN_CAPTURE[level])){nin=p.nin;if(chance(0.02*E)){const k=int(2,10);nin=nin.slice(0,k)+((+nin[k]+int(1,9))%10)+nin.slice(k+1);}}
+  return{facility:fac,level,folder_no:FAC[fac].fmt(),reg_date:iso(date),service,
+    surname:cs(sur),first_name:cs(first),middle_name:cs(middle),
+    sex:chance(0.01*E)?(p.sex==='F'?'M':'F'):p.sex,dob:dob.dob,dob_estimated:dob.est,
+    phone,nin,address:cs(recordAddress(p)),person_id:p.person_id};
+}
+
+/* ---------- care pathways: PHC -> general hospital -> teaching hospital ---------- */
+function visitsFor(p){
+  const C=CLUSTER[p.cluster],phc=pick(C.phc);const v=[];
+  let t=Date.UTC(2022,0,1)+int(0,1200)*864e5;
+  const next=(fac,svc)=>{v.push([fac,new Date(t),svc]);t+=int(14,200)*864e5;};
+  if(p.tracer==='maternal'){
+    next(phc,'Antenatal care');
+    if(chance(0.6))next(chance(0.55)?C.gh:'TH1','Delivery');else next(phc,'Delivery');
+    if(chance(0.5))next(phc,'Postnatal care');
+  }else if(p.tracer==='hypertension/diabetes'){
+    next(phc,'Hypertension/diabetes');
+    if(chance(0.55)){next(C.gh,'Hypertension/diabetes');if(chance(0.35))next('TH1','Hypertension/diabetes');}
+  }else{
+    next(pick([phc,phc,C.gh,'TH1']),'General outpatient');
+    if(chance(0.3))next(pick([C.gh,'TH1']),'General outpatient');
+  }
+  return v;
+}
+
+/* ---------- main ---------- */
+function generate(n,seed,err){
+  R=mulberry32(seed);E=err;
+  const people=[],records=[];
+  for(let i=0;i<n;i++){
+    const p=makePerson(i);people.push(p);
+    const seen={};
+    for(const[fac,date,svc]of visitsFor(p)){
+      if(seen[fac]&&chance(0.75))continue;          /* folder found and reused */
+      seen[fac]=true;records.push(makeRecord(p,fac,date,svc));
+      if(chance(0.06*E)){                           /* folder not found: a second folder opened */
+        records.push(makeRecord(p,fac,new Date(date.getTime()+int(30,400)*864e5),svc));
+      }
+    }
+  }
+  for(let i=records.length-1;i>0;i--){const j=Math.floor(R()*(i+1));[records[i],records[j]]=[records[j],records[i]];}
+  records.forEach((r,i)=>r.record_id='R'+pad(i+1,6));
+  return{people,records};
+}
+
+function summarise(people,records){
+  const byP={};records.forEach(r=>(byP[r.person_id]=byP[r.person_id]||[]).push(r));
+  let pairs=0,within=0,multi=0;
+  for(const k in byP){const a=byP[k];if(a.length>1)multi++;pairs+=a.length*(a.length-1)/2;
+    const f={};a.forEach(r=>f[r.facility]=(f[r.facility]||0)+1);for(const x in f)within+=f[x]*(f[x]-1)/2;}
+  const owners=people.filter(p=>p.ninOwner).length;
+  const ninRec=records.filter(r=>r.nin).length;
+  return{people:people.length,records:records.length,multi,pairs,within,cross:pairs-within,
+    ninOwn:(100*owners/people.length).toFixed(1),ninRec:(100*ninRec/records.length).toFixed(1),
+    estDob:(100*records.filter(r=>r.dob_estimated==='Y').length/records.length).toFixed(1),byP};
+}
+
+const REC_COLS=['record_id','facility','level','folder_no','reg_date','service','surname','first_name','middle_name','sex','dob','dob_estimated','phone','nin','address'];
+const KEY_COLS=['record_id','person_id','true_sex','age_group','marital_status','residence','nin_owner','tracer_service','ethnic_name_group'];
+function toCSV(cols,rows){
+  const q=v=>{v=v==null?'':String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
+  return '﻿'+cols.join(',')+'\n'+rows.map(r=>cols.map(c=>q(r[c])).join(',')).join('\n')+'\n';
+}
+function keyRows(people,records){
+  const pm={};people.forEach(p=>pm[p.person_id]=p);
+  const grp=p=>N.igSur.includes(p.birthSur)?'Igbo':N.haSur.includes(p.birthSur)?'Hausa':'Yoruba';
+  return records.map(r=>{const p=pm[r.person_id];return{record_id:r.record_id,person_id:p.person_id,true_sex:p.sex,age_group:p.age_group,
+    marital_status:p.marital,residence:p.residence,nin_owner:p.ninOwner?'Yes':'No',tracer_service:p.tracer,ethnic_name_group:grp(p)};})
+    .sort((a,b)=>a.record_id<b.record_id?-1:1);
+}
+
+/* ---------- page wiring ---------- */
+if(typeof document!=='undefined'){
+  let last=null;const $=id=>document.getElementById(id);
+  function download(name,text){const b=new Blob([text],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();a.remove();}
+  $('gen').onclick=()=>{
+    const n=Math.max(50,Math.min(20000,parseInt($('n').value)||1500)),seed=parseInt($('seed').value)||2026,err=parseFloat($('err').value);
+    const {people,records}=generate(n,seed,err);
+    records.sort((a,b)=>a.record_id<b.record_id?-1:1);
+    const s=summarise(people,records);last={people,records,seed,n,err};
+    const stat=(v,l)=>`<div class="stat"><b>${v}</b><span>${l}</span></div>`;
+    $('stats').innerHTML=stat(s.people.toLocaleString(),'people (truth)')+stat(s.records.toLocaleString(),'records (folders)')+
+      stat(s.multi.toLocaleString(),'people with 2+ records')+stat(s.pairs.toLocaleString(),'true matching pairs')+
+      stat(s.within.toLocaleString(),'duplicate pairs within a facility')+stat(s.cross.toLocaleString(),'matching pairs across facilities')+
+      stat(s.ninOwn+'%','people who own a NIN')+stat(s.ninRec+'%','records with a NIN written')+stat(s.estDob+'%','records with estimated DOB');
+    let pid=null;for(const k in s.byP)if(s.byP[k].length>=3){pid=k;break;}
+    if(!pid)pid=Object.keys(s.byP)[0];
+    const rows=s.byP[pid];
+    $('prevNote').textContent=`All ${rows.length} records below belong to the same person (${pid}). The matcher has to work this out without the answer key.`;
+    $('prev').innerHTML='<tr>'+REC_COLS.map(c=>`<th>${c}</th>`).join('')+'</tr>'+rows.map(r=>'<tr>'+REC_COLS.map(c=>`<td>${r[c]||''}</td>`).join('')+'</tr>').join('');
+    $('sumCard').hidden=false;$('prevCard').hidden=false;$('dlRec').disabled=false;$('dlKey').disabled=false;
+  };
+  $('dlRec').onclick=()=>last&&download(`linkmatch_records_seed${last.seed}_n${last.n}.csv`,toCSV(REC_COLS,last.records));
+  $('dlKey').onclick=()=>last&&download(`linkmatch_answerkey_seed${last.seed}_n${last.n}.csv`,toCSV(KEY_COLS,keyRows(last.people,last.records)));
+}
+</script>
+</body>
+</html>
