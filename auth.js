@@ -95,7 +95,7 @@
   }
 
   // used by pages to prove the user is signed in
-  window.lmAuth = { token: async () => { const s = await session(); return s && s.access_token; },
+  window.lmAuth = { url: SUPABASE_URL, key: SUPABASE_KEY, email: () => (load() || {}).email || "", token: async () => { const s = await session(); return s && s.access_token; },
                        signOut: () => { clear(); location.reload(); } };
 
   async function start() {

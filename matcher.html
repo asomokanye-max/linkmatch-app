@@ -89,7 +89,7 @@
 
   <div class="card hidden" id="revCard">
     <h2>4. Review queue</h2>
-    <p class="small">Are these two records the same patient? Each decision you make is used to retrain the model when you click <b>Re-learn</b>.</p>
+    <p class="small">Are these two records the same patient? Each decision is saved to the database under your account (record IDs only, no names or numbers) and is used to retrain the model when you click <b>Re-learn</b>. Open the same file again later and your decisions come back.</p>
     <div id="revBox"></div>
     <div class="btns">
       <button class="ok" id="bSame">Same person</button>
@@ -99,6 +99,8 @@
       <button class="sec hidden" id="bSim" title="Demo only: answers queue items from the answer key">Demo: auto-review 100 pairs from answer key</button>
     </div>
     <p class="small" id="revMsg"></p>
+    <p class="small" id="saveMsg"></p>
+    <div class="btns"><button class="sec" id="bClear">Delete my saved decisions for this file</button></div>
   </div>
 
   <div class="card hidden" id="evalCard">
@@ -277,10 +279,11 @@ function em(pairs,labels,u,iters=40){
 }
 
 /* ================= run ================= */
+const pairKey=(a,b)=>a<b?a+'|'+b:b+'|'+a;
 function runMatcher(rows,opt,labels){
   const recs=rows.map(prep);
   const cp=candidatePairs(recs);
-  const pairs=cp.map(([i,j])=>({i,j,key:recs[i].id+'|'+recs[j].id,g:compare(recs[i],recs[j])}));
+  const pairs=cp.map(([i,j])=>({i,j,key:pairKey(recs[i].id,recs[j].id),g:compare(recs[i],recs[j])}));
   const model=em(pairs,labels,estimateU(recs));
   pairs.forEach((p,q)=>{
     p.prob=model.post[q];
@@ -330,7 +333,31 @@ function evaluate(res,key){
 /* ================= page wiring ================= */
 if(typeof document!=='undefined'){
   const $=id=>document.getElementById(id);
-  let ROWS=null,KEY=null,RES=null,LABELS=new Map(),QUEUE=[],qi=0,recFile='records';
+  let ROWS=null,KEY=null,RES=null,LABELS=new Map(),DEMO=new Set(),QUEUE=[],qi=0,recFile='records';
+  /* ---- database (Supabase): reviewer decisions ---- */
+  async function db(method,path,body,extra){
+    if(!window.lmAuth)throw new Error('Not signed in');
+    const t=await lmAuth.token();if(!t)throw new Error('Your sign-in has expired. Reload the page and sign in again.');
+    const r=await fetch(lmAuth.url+'/rest/v1/'+path,{method,headers:Object.assign({apikey:lmAuth.key,authorization:'Bearer '+t,'content-type':'application/json'},extra||{}),body:body?JSON.stringify(body):undefined});
+    if(!r.ok){let m=await r.text();try{m=JSON.parse(m).message||m;}catch{}throw new Error(m);}
+    return method==='GET'?r.json():null;
+  }
+  async function loadSaved(){
+    LABELS=new Map();DEMO=new Set();let off=0;
+    try{
+      for(;;){const rows=await db('GET',`linkmatch_reviews?select=record_a,record_b,decision&dataset=eq.${encodeURIComponent(recFile)}&order=id&limit=1000&offset=${off}`);
+        rows.forEach(x=>LABELS.set(pairKey(x.record_a,x.record_b),x.decision));if(rows.length<1000)break;off+=1000;}
+      $('saveMsg').textContent=LABELS.size?`${LABELS.size} saved decisions loaded for "${recFile}". They are applied when you run the matcher.`:`No saved decisions yet for "${recFile}".`;
+    }catch(e){$('saveMsg').textContent='Could not load saved decisions: '+e.message;}
+  }
+  async function saveDecision(p,v){
+    const [a,b]=p.key.split('|');
+    try{await db('POST','linkmatch_reviews?on_conflict=dataset,record_a,record_b,reviewer_id',
+        {dataset:recFile,record_a:a,record_b:b,decision:v,match_probability:+p.prob.toFixed(4),updated_at:new Date().toISOString()},
+        {Prefer:'resolution=merge-duplicates,return=minimal'});
+      $('saveMsg').textContent=`Saved ✓ (${a} / ${b})`;}
+    catch(e){$('saveMsg').textContent='Not saved: '+e.message;}
+  }
   const pct=x=>(100*x).toFixed(1)+'%';
   const read=f=>new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsText(f,'utf-8');});
   function download(name,text){const b=new Blob([text],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();a.remove();}
@@ -338,7 +365,7 @@ if(typeof document!=='undefined'){
   $('fRec').onchange=async e=>{const f=e.target.files[0];if(!f)return;recFile=f.name.replace(/\.csv$/i,'');ROWS=parseCSV(await read(f));
     const need=['record_id','surname','first_name','sex','dob'];const miss=need.filter(c=>!(c in ROWS[0]));
     if(miss.length){$('loadMsg').textContent='This file is missing columns: '+miss.join(', ');ROWS=null;$('run').disabled=true;return;}
-    LABELS=new Map();msgLoad();$('run').disabled=false;};
+    msgLoad();$('run').disabled=true;await loadSaved();$('run').disabled=false;};
   $('fKey').onchange=async e=>{const f=e.target.files[0];if(!f)return;KEY=parseCSV(await read(f));msgLoad();if(RES)showEval();};
   $('up').oninput=()=>$('upV').textContent=(+$('up').value).toFixed(2);
   $('lo').oninput=()=>$('loV').textContent=(+$('lo').value).toFixed(2);
@@ -383,14 +410,21 @@ if(typeof document!=='undefined'){
       ${rowsDef.map(([l,fn,f])=>`<tr><th>${l}</th><td>${fn(A)}</td><td>${fn(B)}</td><td>${tag(f)}</td></tr>`).join('')}</table></div>`;
     $('revMsg').textContent=`${LABELS.size} decisions made so far.`;
   }
-  $('bSame').onclick=()=>{LABELS.set(QUEUE[qi].key,1);qi++;showPair();};
-  $('bDiff').onclick=()=>{LABELS.set(QUEUE[qi].key,0);qi++;showPair();};
+  $('bSame').onclick=()=>{const p=QUEUE[qi];LABELS.set(p.key,1);DEMO.delete(p.key);saveDecision(p,1);qi++;showPair();};
+  $('bDiff').onclick=()=>{const p=QUEUE[qi];LABELS.set(p.key,0);DEMO.delete(p.key);saveDecision(p,0);qi++;showPair();};
   $('bSkip').onclick=()=>{qi++;showPair();};
   $('bRelearn').onclick=run;
+  $('bClear').onclick=async()=>{
+    if(!ROWS)return;
+    if(!confirm(`Delete all your saved decisions for "${recFile}"? This cannot be undone.`))return;
+    try{await db('DELETE',`linkmatch_reviews?dataset=eq.${encodeURIComponent(recFile)}`,null,{Prefer:'return=minimal'});
+      LABELS=new Map();DEMO=new Set();$('saveMsg').textContent='Your saved decisions for this file were deleted. Run the matcher again.';}
+    catch(e){$('saveMsg').textContent='Could not delete: '+e.message;}
+  };
   $('bSim').onclick=()=>{
     if(!KEY)return;const K=new Map(KEY.map(k=>[k.record_id,k.person_id]));let n=0;
-    for(const p of QUEUE){if(n>=100)break;if(LABELS.has(p.key))continue;const a=K.get(RES.recs[p.i].id),b=K.get(RES.recs[p.j].id);if(!a||!b)continue;LABELS.set(p.key,a===b?1:0);n++;}
-    showPair();$('revMsg').textContent=`Demo: ${n} pairs answered from the answer key. Click "Re-learn with my decisions" to retrain.`;
+    for(const p of QUEUE){if(n>=100)break;if(LABELS.has(p.key))continue;const a=K.get(RES.recs[p.i].id),b=K.get(RES.recs[p.j].id);if(!a||!b)continue;LABELS.set(p.key,a===b?1:0);DEMO.add(p.key);n++;}
+    showPair();$('revMsg').textContent=`Demo: ${n} pairs answered from the answer key. These demo answers are NOT saved to the database. Click "Re-learn with my decisions" to retrain.`;
   };
 
   function showEval(){
@@ -417,8 +451,8 @@ if(typeof document!=='undefined'){
     const rows=RES.pairs.map(p=>{const o={record_a:RES.recs[p.i].id,record_b:RES.recs[p.j].id,probability:p.prob.toFixed(4),weight:p.weight.toFixed(2),decision:p.decision,method:p.method};
       FIELDS.forEach((f,i)=>o[f.k]=p.g[i]<0?'missing':f.levels[p.g[i]]);return o;});
     download(recFile+'_pairs.csv',toCSV(['record_a','record_b','probability','weight','decision','method',...FIELDS.map(f=>f.k)],rows));};
-  $('dlDec').onclick=()=>{const rows=[...LABELS].map(([k,v])=>{const [a,b]=k.split('|');return{record_a:a,record_b:b,decision:v?'Same person':'Different people'};});
-    download(recFile+'_review_decisions.csv',toCSV(['record_a','record_b','decision'],rows));};
+  $('dlDec').onclick=()=>{const rows=[...LABELS].map(([k,v])=>{const [a,b]=k.split('|');return{record_a:a,record_b:b,decision:v?'Same person':'Different people',source:DEMO.has(k)?'Demo (answer key)':'Reviewer'};});
+    download(recFile+'_review_decisions.csv',toCSV(['record_a','record_b','decision','source'],rows));};
 }
 </script>
 </body>
