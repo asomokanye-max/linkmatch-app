@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="auth.js"></script>
 <title>LINK-Match · Record Matcher</title>
 <style>
   :root{--ink:#1d2433;--muted:#5b6475;--line:#dfe3ea;--bg:#f6f7f9;--brand:#0f6e5a;--brand2:#e7f3ef;--ok:#1b7a3a;--okbg:#e6f4ea;--mid:#8a5a00;--midbg:#fff4d6;--bad:#a32020;--badbg:#fde8e8;--na:#6b7280;--nabg:#f0f1f3}
@@ -368,7 +369,7 @@ if(typeof document!=='undefined'){
     QUEUE=RES.pairs.filter(p=>p.decision==='review').sort((a,b)=>Math.abs(a.prob-0.5)-Math.abs(b.prob-0.5));qi=0;
     $('revCard').classList.remove('hidden');$('bSim').classList.toggle('hidden',!KEY);showPair();
   }
-  const show=(r,c)=>c==='dob'?(r.dob+(r.dob_estimated==='Y'?' (est.)':'')):(r[c]||'—');
+  const show=(r,c)=>c==='dob'?(r.dob?r.dob+(r.dob_estimated==='Y'?' (est.)':''):'—'):(r[c]||'—');
   function showPair(){
     while(qi<QUEUE.length&&LABELS.has(QUEUE[qi].key))qi++;
     if(qi>=QUEUE.length){$('revBox').innerHTML='<p>The review queue is empty.</p>';['bSame','bDiff','bSkip'].forEach(b=>$(b).disabled=true);$('revMsg').textContent=`${LABELS.size} decisions made.`;return;}
