@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="auth.js"></script>
+<script src="linkcore.js"></script>
 <title>LINK-Match · Record Matcher</title>
 <style>
   :root{--ink:#1d2433;--muted:#5b6475;--line:#dfe3ea;--bg:#f6f7f9;--brand:#0f6e5a;--brand2:#e7f3ef;--ok:#1b7a3a;--okbg:#e6f4ea;--mid:#8a5a00;--midbg:#fff4d6;--bad:#a32020;--badbg:#fde8e8;--na:#6b7280;--nabg:#f0f1f3}
@@ -58,7 +59,7 @@
   <div class="card">
     <h2>1. Load files</h2>
     <div class="grid">
-      <div><label for="fRec">Records CSV (required)</label><input id="fRec" type="file" accept=".csv"></div>
+      <div><label for="fRec">Records CSV, plain or encoded (required). You can select several facility files at once.</label><input id="fRec" type="file" accept=".csv" multiple></div>
       <div><label for="fKey">Answer key CSV (optional, for the accuracy report)</label><input id="fKey" type="file" accept=".csv"></div>
     </div>
     <p class="small" id="loadMsg"></p>
@@ -120,128 +121,6 @@
 </main>
 
 <script>
-/* ================= text helpers ================= */
-function strip(s){return (s||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/[^A-Z]/g,'');}
-/* Yoruba-aware name root: Oluwa-/Olu- prefixes removed, SH->S, double letters collapsed */
-function root(s){
-  s=strip(s);
-  if(s.startsWith('OLUWA')&&s.length>7)s=s.slice(5);
-  else if(s.startsWith('OLU')&&s.length>5)s=s.slice(3);
-  return s.replace(/SH/g,'S').replace(/(.)\1+/g,'$1');
-}
-function jaroWinkler(a,b){
-  if(a===b)return 1;const la=a.length,lb=b.length;if(!la||!lb)return 0;
-  const md=Math.max(0,Math.floor(Math.max(la,lb)/2)-1);const ma=new Array(la).fill(false),mb=new Array(lb).fill(false);let m=0;
-  for(let i=0;i<la;i++){const s=Math.max(0,i-md),e=Math.min(i+md+1,lb);for(let j=s;j<e;j++){if(mb[j]||a[i]!==b[j])continue;ma[i]=mb[j]=true;m++;break;}}
-  if(!m)return 0;let t=0,k=0;for(let i=0;i<la;i++){if(!ma[i])continue;while(!mb[k])k++;if(a[i]!==b[k])t++;k++;}
-  const j=(m/la+m/lb+(m-t/2)/m)/3;let p=0;while(p<4&&p<la&&p<lb&&a[p]===b[p])p++;return j+p*0.1*(1-j);
-}
-/* 2 = same name, 1 = similar / short form, 0 = different, -1 = missing */
-function nameSim(a,b){
-  if(!a||!b)return -1;
-  if(a.s===b.s||a.r===b.r)return 2;
-  const sh=a.r.length<=b.r.length?a.r:b.r,lg=sh===a.r?b.r:a.r;
-  if((sh.length>=4&&lg.includes(sh))||(sh.length===3&&lg.startsWith(sh)))return 1;
-  return jaroWinkler(a.r,b.r)>=0.88?1:0;
-}
-function nm(s){const x=strip(s);return x?{s:x,r:root(s)}:null;}
-const onlyDigits=s=>(s||'').replace(/\D/g,'');
-function oneEdit(a,b){
-  if(a===b)return true;
-  if(a.length===b.length){let d=[];for(let i=0;i<a.length;i++)if(a[i]!==b[i])d.push(i);
-    if(d.length===1)return true;
-    return d.length===2&&d[1]===d[0]+1&&a[d[0]]===b[d[1]]&&a[d[1]]===b[d[0]];}
-  if(Math.abs(a.length-b.length)!==1)return false;
-  const [s,l]=a.length<b.length?[a,b]:[b,a];let i=0;while(i<s.length&&s[i]===l[i])i++;return s.slice(i)===l.slice(i+1);
-}
-function parseDob(v,est){
-  v=(v||'').trim();if(!v)return null;let m=v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/),y,mo,d;
-  if(m){y=+m[1];mo=+m[2];d=+m[3];}else if((m=v.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/))){d=+m[1];mo=+m[2];y=+m[3];}else return null;
-  return{y,m:mo,d,est:/^y/i.test(est||'')};
-}
-function normTown(t){t=strip(t);if(t==='ILEIFE'||t==='IFE')return 'IFE';return t;}
-function normStreet(s){return strip((s||'').toUpperCase().replace(/\bRD\b/g,'ROAD').replace(/\bST\b/g,'STREET'));}
-function parseAddr(a){
-  const p=(a||'').split(',').map(x=>x.trim()).filter(Boolean);if(!p.length)return{town:'',street:''};
-  const town=normTown(p[p.length-1]);let street='';
-  for(let i=p.length-2;i>=0;i--){if(!/^NO\b/i.test(p[i])){street=normStreet(p[i]);break;}}
-  return{town,street};
-}
-
-/* ================= CSV ================= */
-function parseCSV(text){
-  text=text.replace(/^﻿/,'');const rows=[];let row=[],f='',q=false;
-  for(let i=0;i<text.length;i++){const c=text[i];
-    if(q){if(c==='"'){if(text[i+1]==='"'){f+='"';i++;}else q=false;}else f+=c;}
-    else if(c==='"')q=true;else if(c===','){row.push(f);f='';}
-    else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(f);f='';if(row.length>1||row[0]!=='')rows.push(row);row=[];}
-    else f+=c;}
-  if(f!==''||row.length){row.push(f);rows.push(row);}
-  const h=rows.shift().map(x=>x.trim());return rows.map(r=>{const o={};h.forEach((k,i)=>o[k]=(r[i]||'').trim());return o;});
-}
-function toCSV(cols,rows){
-  const q=v=>{v=v==null?'':String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
-  return '﻿'+cols.join(',')+'\n'+rows.map(r=>cols.map(c=>q(r[c])).join(',')).join('\n')+'\n';
-}
-
-/* ================= record preparation ================= */
-function prep(r,i){
-  const a=parseAddr(r.address);
-  return{i,id:r.record_id,raw:r,F:nm(r.first_name),M:nm(r.middle_name),S:nm(r.surname),
-    sex:(r.sex||'').toUpperCase().slice(0,1),dob:parseDob(r.dob,r.dob_estimated),
-    phone:onlyDigits(r.phone),nin:onlyDigits(r.nin),town:a.town,street:a.street};
-}
-
-/* ================= comparison ================= */
-const FIELDS=[
-  {k:'nin',label:'NIN',levels:['Same','1 digit different','Different']},
-  {k:'phone',label:'Phone',levels:['Same','1 digit different','Different']},
-  {k:'sur',label:'Surname',levels:['Same','Similar','Different']},
-  {k:'first',label:'First name',levels:['Same','Similar / short form','Different']},
-  {k:'middle',label:'Middle name',levels:['Same','Similar / short form','Different']},
-  {k:'sex',label:'Sex',levels:['Same','Different']},
-  {k:'dob',label:'Date of birth',levels:['Same','Day–month swap or 1 year off','Within 2 years (estimated)','Different']},
-  {k:'addr',label:'Address',levels:['Same street and town','Same town','Different']}
-];
-const lvl=s=>s<0?-1:2-s;
-function compare(a,b){
-  const g=new Array(FIELDS.length);
-  g[0]=!a.nin||!b.nin?-1:a.nin===b.nin?0:oneEdit(a.nin,b.nin)?1:2;
-  g[1]=!a.phone||!b.phone?-1:a.phone===b.phone?0:oneEdit(a.phone,b.phone)?1:2;
-  const swap=Math.min(nameSim(a.S,b.F),nameSim(a.F,b.S));           /* surname entered as first name */
-  g[2]=lvl(Math.max(nameSim(a.S,b.S),swap));
-  g[3]=lvl(Math.max(nameSim(a.F,b.F),nameSim(a.F,b.M),nameSim(a.M,b.F),swap));
-  g[4]=!a.M||!b.M?-1:lvl(Math.max(nameSim(a.M,b.M),nameSim(a.M,b.F),nameSim(a.F,b.M)));
-  g[5]=!a.sex||!b.sex?-1:a.sex===b.sex?0:1;
-  const x=a.dob,y=b.dob;
-  if(!x||!y)g[6]=-1;
-  else if(x.est||y.est)g[6]=Math.abs(x.y-y.y)<=2?2:3;
-  else if(x.y===y.y&&x.m===y.m&&x.d===y.d)g[6]=0;
-  else if((x.y===y.y&&x.m===y.d&&x.d===y.m)||(x.m===y.m&&x.d===y.d&&Math.abs(x.y-y.y)===1))g[6]=1;
-  else g[6]=3;
-  g[7]=!a.town||!b.town?-1:a.town!==b.town?2:(a.street&&b.street&&a.street===b.street)?0:1;
-  return g;
-}
-
-/* ================= blocking: only compare records that share at least one key ================= */
-function blockKeys(r){
-  const k=[],sx=r.sex||'';
-  if(r.nin)k.push('N'+r.nin);
-  if(r.phone)k.push('P'+r.phone);
-  if(r.dob&&!r.dob.est)k.push('D'+r.dob.y+'-'+r.dob.m+'-'+r.dob.d+sx);
-  for(const g of [r.F,r.M]){if(!g)continue;const p=g.r.slice(0,4);
-    if(r.dob)k.push('G'+p+r.dob.y);
-    if(r.S){k.push('H'+p+r.S.r.slice(0,2));k.push('S'+r.S.r.slice(0,4)+g.r[0]+sx);}}
-  return k;
-}
-function candidatePairs(recs){
-  const B=new Map();recs.forEach(r=>{for(const k of blockKeys(r)){if(!B.has(k))B.set(k,[]);B.get(k).push(r.i);}});
-  const n=recs.length,S=new Set();
-  for(const ids of B.values()){if(ids.length<2||ids.length>300)continue;
-    for(let a=0;a<ids.length;a++)for(let b=a+1;b<ids.length;b++){const i=Math.min(ids[a],ids[b]),j=Math.max(ids[a],ids[b]);S.add(i*n+j);}}
-  return [...S].map(v=>[Math.floor(v/n),v%n]);
-}
-
 /* ================= Fellegi–Sunter weights learned by EM =================
    u (how often a result occurs between DIFFERENT patients) is measured on random record pairs,
    which are almost all non-matches. m (how often it occurs for the SAME patient) is learned by EM,
@@ -249,7 +128,7 @@ function candidatePairs(recs){
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
 function estimateU(recs,n=150000){
   const R=mulberry32(12345),N=recs.length;const c=FIELDS.map(f=>f.levels.map(()=>0.5));
-  for(let q=0;q<n;q++){const i=Math.floor(R()*N),j=Math.floor(R()*N);if(i===j)continue;const g=compare(recs[i],recs[j]);g.forEach((x,f)=>{if(x>=0)c[f][x]++;});}
+  for(let q=0;q<n;q++){const i=Math.floor(R()*N),j=Math.floor(R()*N);if(i===j)continue;const g=CMP(recs[i],recs[j]);g.forEach((x,f)=>{if(x>=0)c[f][x]++;});}
   return c.map(r=>{const s=r.reduce((a,b)=>a+b,0);return r.map(v=>v/s);});
 }
 function em(pairs,labels,u,iters=40){
@@ -280,10 +159,12 @@ function em(pairs,labels,u,iters=40){
 
 /* ================= run ================= */
 const pairKey=(a,b)=>a<b?a+'|'+b:b+'|'+a;
+let CMP=compare;   /* compare (plain text) or compareEnc (encoded files) */
 function runMatcher(rows,opt,labels){
-  const recs=rows.map(prep);
+  const ENC=!!(rows[0]&&rows[0].sur_bf!==undefined);CMP=ENC?compareEnc:compare;
+  const recs=rows.map(ENC?prepEnc:prep);
   const cp=candidatePairs(recs);
-  const pairs=cp.map(([i,j])=>({i,j,key:pairKey(recs[i].id,recs[j].id),g:compare(recs[i],recs[j])}));
+  const pairs=cp.map(([i,j])=>({i,j,key:pairKey(recs[i].id,recs[j].id),g:CMP(recs[i],recs[j])}));
   const model=em(pairs,labels,estimateU(recs));
   pairs.forEach((p,q)=>{
     p.prob=model.post[q];
@@ -302,7 +183,7 @@ function runMatcher(rows,opt,labels){
   const mpi=new Array(recs.length);let c=0;
   for(const mem of [...cl.values()].sort((a,b)=>a[0]-b[0])){c++;const id='MPI'+String(c).padStart(6,'0');mem.forEach(i=>mpi[i]=id);}
   const how=recs.map(()=>new Set());for(const p of pairs)if(p.decision==='link'){how[p.i].add(p.method);how[p.j].add(p.method);}
-  return{recs,pairs,model,mpi,how,nClusters:cl.size};
+  return{recs,pairs,model,mpi,how,nClusters:cl.size,enc:ENC};
 }
 
 /* ================= evaluation against the answer key ================= */
@@ -361,9 +242,20 @@ if(typeof document!=='undefined'){
   const pct=x=>(100*x).toFixed(1)+'%';
   const read=f=>new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsText(f,'utf-8');});
   function download(name,text){const b=new Blob([text],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();a.remove();}
-  function msgLoad(){$('loadMsg').textContent=(ROWS?`Records: ${ROWS.length.toLocaleString()} rows loaded. `:'')+(KEY?`Answer key: ${KEY.length.toLocaleString()} rows loaded.`:'');}
-  $('fRec').onchange=async e=>{const f=e.target.files[0];if(!f)return;recFile=f.name.replace(/\.csv$/i,'');ROWS=parseCSV(await read(f));
-    const need=['record_id','surname','first_name','sex','dob'];const miss=need.filter(c=>!(c in ROWS[0]));
+  function msgLoad(){$('loadMsg').textContent=(ROWS?`Records: ${ROWS.length.toLocaleString()} rows loaded${ROWS[0].sur_bf!==undefined?' (encoded: privacy-preserving mode, no names or numbers visible)':' (plain text)'}. `:'')+(KEY?`Answer key: ${KEY.length.toLocaleString()} rows loaded.`:'');}
+  $('fRec').onchange=async e=>{const fs=[...e.target.files];if(!fs.length)return;
+    const names=fs.map(f=>f.name.replace(/\.csv$/i,'')).sort();recFile=names.join('+');
+    const parts=[];for(const f of fs)parts.push(parseCSV(await read(f)));
+    const kinds=new Set(parts.map(p=>p.length&&p[0].sur_bf!==undefined?'enc':'plain'));
+    if(kinds.size>1){$('loadMsg').textContent='Do not mix plain and encoded files. Load only plain files, or only encoded files.';ROWS=null;$('run').disabled=true;return;}
+    if(kinds.has('enc')){const v=new Set(parts.flatMap(p=>p.map(r=>r.enc)));
+      if(v.size>1||!v.has(ENC_VERSION)){$('loadMsg').textContent='These encoded files were made with a different encoder version and cannot be matched together.';ROWS=null;$('run').disabled=true;return;}
+      const kc=new Set(parts.flatMap(p=>p.map(r=>r.key_check)));
+      if(kc.size>1){$('loadMsg').textContent='These files were encoded with different passphrases (key checks: '+[...kc].join(', ')+'). All facilities must use the same passphrase.';ROWS=null;$('run').disabled=true;return;}}
+    ROWS=parts.flat();
+    const ids=new Set();let dup=0;ROWS.forEach(r=>{if(ids.has(r.record_id))dup++;ids.add(r.record_id);});
+    if(dup){$('loadMsg').textContent=`${dup} record IDs appear more than once across the files. Each record must have a unique ID (load each file only once).`;ROWS=null;$('run').disabled=true;return;}
+    const need=kinds.has('enc')?['record_id','sur_bf','first_bf','blocks']:['record_id','surname','first_name','sex','dob'];const miss=need.filter(c=>!(c in ROWS[0]));
     if(miss.length){$('loadMsg').textContent='This file is missing columns: '+miss.join(', ');ROWS=null;$('run').disabled=true;return;}
     msgLoad();$('run').disabled=true;await loadSaved();$('run').disabled=false;};
   $('fKey').onchange=async e=>{const f=e.target.files[0];if(!f)return;KEY=parseCSV(await read(f));msgLoad();if(RES)showEval();};
@@ -402,10 +294,12 @@ if(typeof document!=='undefined'){
     if(qi>=QUEUE.length){$('revBox').innerHTML='<p>The review queue is empty.</p>';['bSame','bDiff','bSkip'].forEach(b=>$(b).disabled=true);$('revMsg').textContent=`${LABELS.size} decisions made.`;return;}
     ['bSame','bDiff','bSkip'].forEach(b=>$(b).disabled=false);
     const p=QUEUE[qi],A=RES.recs[p.i].raw,B=RES.recs[p.j].raw;
-    const rowsDef=[['Facility / folder',r=>`${r.facility||''} · ${r.folder_no||''}`,null],['Surname',r=>show(r,'surname'),2],['First name',r=>show(r,'first_name'),3],
+    const lock='<span class="small">🔒 encoded</span>';
+    const rowsDef=RES.enc?[['Facility',r=>r.facility||'—',null],['Surname',()=>lock,2],['First name',()=>lock,3],['Middle name',()=>lock,4],['Sex',()=>lock,5],
+      ['Date of birth',()=>lock,6],['Phone',()=>lock,1],['NIN',()=>lock,0],['Address',()=>lock,7]]:[['Facility / folder',r=>`${r.facility||''} · ${r.folder_no||''}`,null],['Surname',r=>show(r,'surname'),2],['First name',r=>show(r,'first_name'),3],
       ['Middle name',r=>show(r,'middle_name'),4],['Sex',r=>show(r,'sex'),5],['Date of birth',r=>show(r,'dob'),6],['Phone',r=>show(r,'phone'),1],['NIN',r=>show(r,'nin'),0],['Address',r=>show(r,'address'),7]];
     const tag=f=>{if(f===null)return'';const x=p.g[f];return x<0?'<span class="tag tn">Missing</span>':`<span class="tag t${Math.min(x,2)===0?0:(x===FIELDS[f].levels.length-1?2:1)}">${FIELDS[f].levels[x]}</span>`;};
-    $('revBox').innerHTML=`<p>Pair ${qi+1} of ${QUEUE.length} · match probability <span class="prob">${(p.prob*100).toFixed(0)}%</span></p>
+    $('revBox').innerHTML=(RES.enc?'<p class="small">Privacy-preserving mode: only the comparison results are visible here. In the real study, the facilities holding these two records would look at their own folders to settle the pair.</p>':'')+`<p>Pair ${qi+1} of ${QUEUE.length} · match probability <span class="prob">${(p.prob*100).toFixed(0)}%</span></p>
       <div class="scroll"><table><tr><th></th><th>Record ${A.record_id}</th><th>Record ${B.record_id}</th><th>Comparison</th></tr>
       ${rowsDef.map(([l,fn,f])=>`<tr><th>${l}</th><td>${fn(A)}</td><td>${fn(B)}</td><td>${tag(f)}</td></tr>`).join('')}</table></div>`;
     $('revMsg').textContent=`${LABELS.size} decisions made so far.`;

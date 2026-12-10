@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="auth.js"></script>
+<script src="linkcore.js"></script>
+<title>LINK-Match · Privacy-Preserving Encoder</title>
+<style>
+  :root{--ink:#1d2433;--muted:#5b6475;--line:#dfe3ea;--bg:#f6f7f9;--brand:#0f6e5a;--brand2:#e7f3ef}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg);line-height:1.45}
+  header{background:var(--brand);color:#fff;padding:18px 20px}
+  header h1{margin:0;font-size:1.25rem}
+  header p{margin:4px 0 0;opacity:.85;font-size:.9rem}
+  header a{color:#fff}
+  main{max-width:1000px;margin:0 auto;padding:18px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+  .notice{background:var(--brand2);border-color:#bfe0d5;font-size:.9rem}
+  h2{font-size:1.05rem;margin:0 0 10px}
+  label{display:block;font-size:.85rem;color:var(--muted);margin-bottom:4px}
+  input[type=password],input[type=text]{width:100%;padding:9px;border:1px solid var(--line);border-radius:8px;font-size:1rem}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+  .btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+  button{padding:10px 16px;border-radius:8px;border:1px solid var(--brand);background:var(--brand);color:#fff;font-size:.95rem;cursor:pointer}
+  button.sec{background:#fff;color:var(--brand)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .small{font-size:.82rem;color:var(--muted)}
+  .kc{font-family:ui-monospace,Consolas,monospace;font-size:1.3rem;font-weight:700;letter-spacing:2px}
+  table{border-collapse:collapse;width:100%;font-size:.8rem}
+  th,td{border-bottom:1px solid var(--line);padding:6px;text-align:left;white-space:nowrap}
+  .scroll{overflow:auto;max-height:300px}
+</style>
+</head>
+<body>
+<header>
+  <h1>LINK-Match · Privacy-Preserving Encoder</h1>
+  <p>LINK-Care Osun · Step 3: each facility encodes its own records before sharing · <a href="index.html">Home</a></p>
+</header>
+<main>
+  <div class="card notice">
+    Encoding happens <b>inside this browser</b>; the plain file is never uploaded.
+    Names become <b>Bloom filters</b> (letter pairs scattered into 512 bits with a secret key), and NIN, phone, sex, date-of-birth parts and address become <b>keyed hashes</b>.
+    The encoded file can go to the linkage team, who can match records but cannot read names or numbers without the passphrase.
+  </div>
+
+  <div class="card">
+    <h2>1. Load this facility's records</h2>
+    <input id="fRec" type="file" accept=".csv">
+    <p class="small" id="loadMsg"></p>
+  </div>
+
+  <div class="card">
+    <h2>2. Enter the shared passphrase</h2>
+    <div class="grid">
+      <div><label for="pw1">Passphrase (at least 12 characters)</label><input id="pw1" type="password" autocomplete="off"></div>
+      <div><label for="pw2">Type it again</label><input id="pw2" type="password" autocomplete="off"></div>
+    </div>
+    <p class="small">All participating facilities must use the <b>same</b> passphrase. The linkage team must <b>not</b> know it. It is never saved or sent anywhere.</p>
+    <p>Key check: <span class="kc" id="kc">——</span></p>
+    <p class="small">Compare this code with the other facilities (by phone or message). If the codes match, you typed the same passphrase. The code does not reveal the passphrase.</p>
+  </div>
+
+  <div class="card">
+    <h2>3. Encode and download</h2>
+    <div class="btns">
+      <button id="encAll" disabled>Download one encoded file (all records)</button>
+      <button id="encEach" class="sec" disabled>Download one encoded file per facility</button>
+    </div>
+    <p class="small">"Per facility" simulates the real set-up, where each facility encodes only its own folders. Your browser may ask permission to download several files; click Allow.</p>
+    <p class="small" id="encMsg"></p>
+    <div class="scroll" id="prevWrap" hidden><table id="prev"></table></div>
+  </div>
+</main>
+<script>
+(function(){
+  const $=id=>document.getElementById(id);
+  let ROWS=null,NAME='records';
+  const read=f=>new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsText(f,'utf-8');});
+  function download(name,text){const b=new Blob([text],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();a.remove();}
+  function ready(){
+    const p=$('pw1').value,ok=ROWS&&p.length>=12&&p===$('pw2').value;
+    $('kc').textContent=p.length>=12&&p===$('pw2').value?keyCheck(makeHmac(p)):'——';
+    $('encAll').disabled=$('encEach').disabled=!ok;
+    if(p.length&&p.length<12)$('encMsg').textContent='The passphrase is too short.';
+    else if($('pw2').value&&p!==$('pw2').value)$('encMsg').textContent='The two passphrases are different.';
+    else $('encMsg').textContent='';
+  }
+  $('pw1').oninput=$('pw2').oninput=ready;
+  $('fRec').onchange=async e=>{const f=e.target.files[0];if(!f)return;NAME=f.name.replace(/\.csv$/i,'');ROWS=parseCSV(await read(f));
+    const need=['record_id','surname','first_name','sex','dob'];const miss=need.filter(c=>!(c in ROWS[0]));
+    if(miss.length){$('loadMsg').textContent='This is not a plain records file. Missing columns: '+miss.join(', ');ROWS=null;ready();return;}
+    const fac=[...new Set(ROWS.map(r=>r.facility||'(none)'))].sort();
+    $('loadMsg').textContent=`${ROWS.length.toLocaleString()} records loaded from ${fac.length} facilit${fac.length===1?'y':'ies'}: ${fac.join(', ')}.`;ready();};
+  function encodeAll(){
+    const H=makeHmac($('pw1').value);const t0=performance.now();
+    const out=ROWS.map((r,i)=>encodeRecord(prep(r,i),H));
+    return{out,sec:((performance.now()-t0)/1000).toFixed(1)};
+  }
+  function preview(out){
+    const cols=['record_id','facility','first_bf','dob_e','nin_h','blocks'];
+    $('prev').innerHTML='<tr>'+cols.map(c=>`<th>${c}</th>`).join('')+'</tr>'+out.slice(0,5).map(o=>'<tr>'+cols.map(c=>`<td>${String(o[c]||'').slice(0,40)}${String(o[c]||'').length>40?'…':''}</td>`).join('')+'</tr>').join('');
+    $('prevWrap').hidden=false;
+  }
+  $('encAll').onclick=()=>{$('encMsg').textContent='Encoding…';setTimeout(()=>{
+    const{out,sec}=encodeAll();download(`${NAME}_encoded.csv`,toCSV(ENC_COLS,out));preview(out);
+    $('encMsg').textContent=`${out.length.toLocaleString()} records encoded in ${sec} s (key check ${out[0].key_check}). Preview of the encoded file below: no names or numbers.`;},30);};
+  $('encEach').onclick=()=>{$('encMsg').textContent='Encoding…';setTimeout(async()=>{
+    const{out,sec}=encodeAll();const by=new Map();out.forEach(o=>{const k=o.facility||'none';if(!by.has(k))by.set(k,[]);by.get(k).push(o);});
+    for(const [fac,rows] of [...by].sort()){download(`${NAME}_${fac}_encoded.csv`,toCSV(ENC_COLS,rows));await new Promise(r=>setTimeout(r,400));}
+    preview(out);$('encMsg').textContent=`${by.size} encoded files downloaded (${out.length.toLocaleString()} records, ${sec} s, key check ${out[0].key_check}).`;},30);};
+})();
+</script>
+</body>
+</html>
